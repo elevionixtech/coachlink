@@ -230,7 +230,10 @@ export async function downloadInvoicePdf(inv: InvoiceDocumentOut): Promise<void>
   // Include the recipient's name so the file is easy to identify; strip characters that
   // aren't valid in filenames.
   const who = (inv.bill_to.name || '').replace(/[/\\:*?"<>|]/g, '').trim()
-  a.download = who ? `${inv.number} - ${who}.pdf` : `${inv.number}.pdf`
+  // Tag the payment state so paid and outstanding invoices are obvious in a folder.
+  const state = inv.status === 'paid' ? 'PAID' : inv.status === 'void' ? 'VOID' : 'DUE'
+  const stem = who ? `${inv.number} - ${who}` : inv.number
+  a.download = `${stem} - ${state}.pdf`
   document.body.appendChild(a)
   a.click()
   a.remove()
