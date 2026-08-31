@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, errorMessage } from '../api/client'
@@ -633,6 +633,9 @@ function PaymentModal({
 
 // ---------------------------------------------------------------- subscriptions
 
+const clampPct = (n: number) => Math.min(100, Math.max(0, n))
+const round2 = (n: number) => Math.round(n * 100) / 100
+
 function SubscriptionsTab({ clientId }: { clientId: string }) {
   const queryClient = useQueryClient()
   // null = closed; 'new' = create; a subscription = edit that one.
@@ -640,15 +643,22 @@ function SubscriptionsTab({ clientId }: { clientId: string }) {
   const [serviceId, setServiceId] = useState('')
   const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10))
   const [discount, setDiscount] = useState('0')
+  // Amount the client pays after the discount. Two-way bound with `discount`: editing the
+  // percentage derives this, editing this derives the percentage.
+  const [amount, setAmount] = useState('')
   const [pricingOptionId, setPricingOptionId] = useState('')
   const [error, setError] = useState<string | null>(null)
   const isOpen = editing !== null
   const editSub = editing && editing !== 'new' ? editing : null
 
+  // effective = rate × (100 − pct) / 100, rounded to the rupee — matches the backend.
+  const effFromPct = (rate: number, pct: number) => Math.round((rate * (100 - clampPct(pct))) / 100)
+
   const openNew = () => {
     setServiceId('')
     setStartDate(new Date().toISOString().slice(0, 10))
     setDiscount('0')
+    setAmount('')
     setPricingOptionId('')
     setError(null)
     setEditing('new')
@@ -657,6 +667,8 @@ function SubscriptionsTab({ clientId }: { clientId: string }) {
     setServiceId(s.service_id)
     setStartDate(s.start_date)
     setDiscount(String(parseFloat(s.discount_pct)))
+    const r = parseFloat(s.rate) || 0
+    setAmount(r ? String(effFromPct(r, parseFloat(s.discount_pct) || 0)) : '')
     setPricingOptionId(s.pricing_option_id ?? '')
     setError(null)
     setEditing(s)
@@ -682,6 +694,30 @@ function SubscriptionsTab({ clientId }: { clientId: string }) {
   // Every option the service prices is offered — the operator picks; no account-type gate.
   const eligible = service?.pricing_options ?? []
   const chosen = eligible.find((p) => p.pricing_option_id === pricingOptionId)
+
+  // The base rate drives the discount ↔ amount conversion. On edit it is known from the
+  // subscription row before the services list has loaded.
+  const rateNum = parseFloat(service?.rate ?? editSub?.rate ?? '0') || 0
+  const discountEffective = rateNum ? effFromPct(rateNum, parseFloat(discount) || 0) : 0
+
+  const onDiscountChange = (v: string) => {
+    setDiscount(v)
+    setAmount(rateNum ? String(effFromPct(rateNum, parseFloat(v) || 0)) : '')
+  }
+  const onAmountChange = (v: string) => {
+    setAmount(v)
+    if (rateNum > 0) {
+      const paid = parseFloat(v) || 0
+      setDiscount(String(round2(clampPct(((rateNum - paid) / rateNum) * 100))))
+    }
+  }
+  // When the base rate first becomes known (service picked on a new subscription, or the
+  // services list loading) re-derive the amount from the current discount.
+  useEffect(() => {
+    if (pricingOptionId) return
+    setAmount(rateNum ? String(effFromPct(rateNum, parseFloat(discount) || 0)) : '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rateNum])
 
   const save = useMutation({
     mutationFn: async () => {
@@ -777,25 +813,45 @@ function SubscriptionsTab({ clientId }: { clientId: string }) {
                 })}
               </SelectField>
             )}
-            <div className="grid grid-cols-2 gap-4">
-              <Field label="Start date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
-              <Field
-                label="Discount %"
-                type="number"
-                min={0}
-                max={100}
-                step="0.01"
-                value={pricingOptionId ? '0' : discount}
-                disabled={!!pricingOptionId}
-                onChange={(e) => setDiscount(e.target.value)}
-                hint={pricingOptionId ? 'The pricing option sets the price' : undefined}
-              />
-            </div>
-            {chosen && (
+            <Field label="Start date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+            {!pricingOptionId && (
+              <div className="grid grid-cols-2 gap-4">
+                <Field
+                  label="Discount %"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  value={discount}
+                  onChange={(e) => onDiscountChange(e.target.value)}
+                  hint="Enter a percentage, or an amount →"
+                />
+                <Field
+                  label="Amount after discount (₹)"
+                  type="number"
+                  min={0}
+                  max={rateNum || undefined}
+                  step="1"
+                  value={amount}
+                  disabled={!serviceId}
+                  onChange={(e) => onAmountChange(e.target.value)}
+                  hint={serviceId ? '← derives the percentage' : 'Choose a service first'}
+                />
+              </div>
+            )}
+            {chosen ? (
               <p className="text-sm text-muted">
                 Bills <span className="font-mono">{rupees(chosen.effective_rate ?? '0')}</span> per period.
               </p>
-            )}
+            ) : serviceId ? (
+              <p className="text-sm text-muted">
+                Bills <span className="font-mono">{rupees(discountEffective)}</span> per period
+                {parseFloat(discount) > 0 && (
+                  <> ({round2(parseFloat(discount) || 0)}% off {rupees(service?.rate ?? editSub?.rate ?? '0')})</>
+                )}
+                .
+              </p>
+            ) : null}
             {editSub && (
               <p className="text-xs text-brown-mid">
                 Changes apply to invoices generated from now on — already-issued invoices
