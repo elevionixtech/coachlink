@@ -89,6 +89,7 @@ def _client_filters(
         conditions.append(
             sa.or_(
                 Client.name.ilike(pattern),
+                Client.name_hint.ilike(pattern),
                 Client.phone.ilike(pattern),
                 Client.email.ilike(pattern),
             )
@@ -372,7 +373,7 @@ async def create_subscription(
 async def list_client_invoices(
     client_id: uuid.UUID, ctx: OrgUser, session: SessionDep
 ) -> list[InvoiceOut]:
-    from app.routers.invoices import invoice_out, latest_period_starts
+    from app.routers.invoices import invoice_out, is_admin, live_chains
 
     await get_owned_or_404(session, Client, client_id, ctx.org.id)
     invoices = (
@@ -382,8 +383,8 @@ async def list_client_invoices(
             .order_by(Invoice.issue_date.desc(), Invoice.created_at.desc())
         )
     ).all()
-    latest = await latest_period_starts(session, [i.subscription_id for i in invoices])
-    return [invoice_out(i, ctx.org.invoice_grace_days, latest) for i in invoices]
+    chains = await live_chains(session, [i.subscription_id for i in invoices])
+    return [invoice_out(i, ctx.org.invoice_grace_days, chains, is_admin(ctx)) for i in invoices]
 
 
 @router.post("/{client_id}/invoices/advance")
@@ -404,6 +405,8 @@ async def bill_client_in_advance(
 async def list_client_enrollments(
     client_id: uuid.UUID, ctx: OrgUser, session: SessionDep
 ) -> list[EnrollmentOut]:
+    from app.routers.enrollments import paused_enrollments
+
     await get_owned_or_404(session, Client, client_id, ctx.org.id)
     enrollments = (
         await session.scalars(
@@ -412,6 +415,7 @@ async def list_client_enrollments(
             .order_by(Enrollment.created_at.desc())
         )
     ).all()
+    paused = await paused_enrollments(session, list(enrollments))
     return [
         EnrollmentOut(
             id=e.id,
@@ -421,6 +425,7 @@ async def list_client_enrollments(
             batch_name=e.batch.name,
             batch_code=e.batch.code,
             start_date=e.start_date,
+            paused=e.id in paused,
             created_at=e.created_at,
         )
         for e in enrollments

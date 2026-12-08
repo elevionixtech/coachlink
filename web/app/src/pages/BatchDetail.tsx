@@ -122,6 +122,8 @@ export default function BatchDetail() {
                 <Link to={`/clients/${e.client_id}`} className="font-medium text-orange-deep hover:text-orange">
                   {e.client_name}
                 </Link>
+                {/* Keeps the seat while their subscription is on hold (§3.7). */}
+                {e.paused && <span className="ml-2 text-xs text-brown-mid">Paused</span>}
               </td>
               <td className="px-4 py-2.5 font-mono text-xs">{fullDate(e.start_date)}</td>
               <td className="px-4 py-2.5 font-mono text-xs">{fullDate(e.created_at.slice(0, 10))}</td>

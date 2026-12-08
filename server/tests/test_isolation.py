@@ -134,8 +134,11 @@ async def test_cross_org_reference_ids_rejected_as_404(client, headers_a, header
             "delivery_mode": "Offline",
             "rate": "100",
             "pricing_options": [
-                {"pricing_option_id": option_b["id"],
-                 "pricing_mode": "discount_pct", "value": "10"}
+                {
+                    "pricing_option_id": option_b["id"],
+                    "pricing_mode": "discount_pct",
+                    "value": "10",
+                }
             ],
         },
         headers=headers_a,
@@ -146,10 +149,15 @@ async def test_cross_org_reference_ids_rejected_as_404(client, headers_a, header
     service_a = await create_service(client, headers_a, sku="A-OK")
     res = await client.patch(
         f"/api/services/{service_a['id']}",
-        json={"pricing_options": [
-            {"pricing_option_id": option_b["id"],
-             "pricing_mode": "discount_pct", "value": "10"}
-        ]},
+        json={
+            "pricing_options": [
+                {
+                    "pricing_option_id": option_b["id"],
+                    "pricing_mode": "discount_pct",
+                    "value": "10",
+                }
+            ]
+        },
         headers=headers_a,
     )
     assert res.status_code == 404
@@ -264,3 +272,64 @@ async def test_username_unique_per_org_but_reusable_across_orgs(
             f"/api/organisations/{org_a_id}/members", json=member, headers=headers_a
         )
     ).status_code == 409
+
+
+async def test_invoice_mutations_are_org_scoped(client, headers_a, headers_b):
+    """Invoice edits — period, one-off details, payment correction — answer 404 to a
+    foreign org's admin, and leave the invoice untouched."""
+    service = await create_service(client, headers_a, sku="ISO-INV")
+    cl = await create_client_rec(client, headers_a)
+    await client.post(
+        f"/api/clients/{cl['id']}/subscriptions",
+        json={"service_id": service["id"], "start_date": "2026-05-01"},
+        headers=headers_a,
+    )
+    await client.post("/api/invoices/generate-missing", json={}, headers=headers_a)
+    inv = (await client.get("/api/invoices", headers=headers_a)).json()["items"][0]
+    await client.patch(f"/api/invoices/{inv['id']}", json={"status": "paid"}, headers=headers_a)
+
+    path = f"/api/invoices/{inv['id']}"
+    attempts = [
+        client.patch(
+            path, json={"period_end": "2026-12-31", "allow_overlap": True}, headers=headers_b
+        ),
+        client.put(
+            path,
+            json={
+                "client_id": None,
+                "bill_to_name": "X",
+                "description": "X",
+                "amount": "1",
+                "issue_date": "2026-07-01",
+            },
+            headers=headers_b,
+        ),
+        client.put(
+            f"{path}/payment",
+            json={"paid_amount": "1", "payment_date": "2026-07-01", "payment_method": "Cash"},
+            headers=headers_b,
+        ),
+    ]
+    for attempt in attempts:
+        assert (await attempt).status_code == 404
+
+    after = (await client.get(path, headers=headers_a)).json()
+    assert after["period_end"] == inv["period_end"]
+    assert after["paid_amount"] == inv["amount"]
+
+
+async def test_pause_and_resume_are_org_scoped(client, headers_a, headers_b):
+    service = await create_service(client, headers_a, sku="ISO-PZ")
+    cl = await create_client_rec(client, headers_a)
+    sub = (
+        await client.post(
+            f"/api/clients/{cl['id']}/subscriptions",
+            json={"service_id": service["id"], "start_date": "2026-05-01"},
+            headers=headers_a,
+        )
+    ).json()
+    for action in ("pause", "resume"):
+        res = await client.post(f"/api/subscriptions/{sub['id']}/{action}", json={}, headers=headers_b)
+        assert res.status_code == 404
+    subs = (await client.get(f"/api/clients/{cl['id']}/subscriptions", headers=headers_a)).json()
+    assert subs[0]["status"] == "active"

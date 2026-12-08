@@ -306,3 +306,78 @@ async def test_eligible_excludes_clients_in_other_batches(client, headers_a):
     eligible = await _eligible(client, headers_a, b2["id"])
     assert "Free Agent" in eligible
     assert "Already In B1" not in eligible  # in another batch -> not eligible
+
+
+# ---------------------------------------------------------------- ending a subscription
+
+
+async def _enrol(client, headers, client_id, batch_id):
+    res = await client.post(
+        "/api/enrollments",
+        json={"client_id": client_id, "batch_id": batch_id, "start_date": str(date.today())},
+        headers=headers,
+    )
+    assert res.status_code == 201, res.text
+
+
+async def _enrolments(client, headers, client_id):
+    res = await client.get(f"/api/clients/{client_id}/enrollments", headers=headers)
+    return [e["batch_name"] for e in res.json()]
+
+
+async def _end(client, headers, sub_id):
+    res = await client.patch(
+        f"/api/subscriptions/{sub_id}", json={"status": "ended"}, headers=headers
+    )
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+async def test_ending_a_subscription_removes_the_enrollment_it_allowed(client, headers_a):
+    svc = await create_service(client, headers_a, sku="END-1")
+    batch = await _batch_with_services(client, headers_a, [svc["id"]], code="END-1")
+    rec = await create_client_rec(client, headers_a)
+    sub = await _subscribe(client, headers_a, rec["id"], svc["id"])
+    await _enrol(client, headers_a, rec["id"], batch["id"])
+
+    out = await _end(client, headers_a, sub["id"])
+    assert out["status"] == "ended"
+    assert out["removed_from_batches"] == [batch["name"]]
+    assert await _enrolments(client, headers_a, rec["id"]) == []
+
+
+async def test_enrollment_kept_when_another_subscription_still_qualifies(client, headers_a):
+    """The batch takes either service; the client still has the other one."""
+    yoga = await create_service(client, headers_a, sku="END-Y")
+    pilates = await create_service(client, headers_a, sku="END-P")
+    batch = await _batch_with_services(client, headers_a, [yoga["id"], pilates["id"]], code="END-2")
+    rec = await create_client_rec(client, headers_a)
+    sub_yoga = await _subscribe(client, headers_a, rec["id"], yoga["id"])
+    await _subscribe(client, headers_a, rec["id"], pilates["id"])
+    await _enrol(client, headers_a, rec["id"], batch["id"])
+
+    out = await _end(client, headers_a, sub_yoga["id"])
+    assert out["removed_from_batches"] == []
+    assert await _enrolments(client, headers_a, rec["id"]) == [batch["name"]]
+
+
+async def test_open_batch_enrollment_survives_ending(client, headers_a):
+    """A serviceless batch never depended on the subscription."""
+    svc = await create_service(client, headers_a, sku="END-O")
+    batch = await _batch_with_services(client, headers_a, [], code="END-3")
+    rec = await create_client_rec(client, headers_a)
+    sub = await _subscribe(client, headers_a, rec["id"], svc["id"])
+    await _enrol(client, headers_a, rec["id"], batch["id"])
+
+    out = await _end(client, headers_a, sub["id"])
+    assert out["removed_from_batches"] == []
+    assert await _enrolments(client, headers_a, rec["id"]) == [batch["name"]]
+
+
+async def test_ending_an_already_ended_subscription_is_harmless(client, headers_a):
+    svc = await create_service(client, headers_a, sku="END-4")
+    rec = await create_client_rec(client, headers_a)
+    sub = await _subscribe(client, headers_a, rec["id"], svc["id"])
+    await _end(client, headers_a, sub["id"])
+    out = await _end(client, headers_a, sub["id"])
+    assert out["removed_from_batches"] == []

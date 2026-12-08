@@ -28,3 +28,10 @@ async def test_update_joining_date(client, headers_a):
     )
     assert res.status_code == 200
     assert res.json()["joining_date"] == "2026-03-01"
+
+
+async def test_client_search_matches_the_name_hint(client, headers_a):
+    await create_client_rec(client, headers_a, name="Asha Rao", name_hint="Marathon runner")
+    await create_client_rec(client, headers_a, name="Asha Iyer", name_hint="Evening batch")
+    res = await client.get("/api/clients", params={"q": "Marathon"}, headers=headers_a)
+    assert [c["name"] for c in res.json()["items"]] == ["Asha Rao"]

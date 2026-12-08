@@ -290,8 +290,9 @@ export interface paths {
         };
         /**
          * Clients Subscription Total
-         * @description Org-wide sum of every active subscription's per-period amount, across all clients.
-         *     Admin only (OrgAdmin dependency 403s staff).
+         * @description Sum of every active subscription's per-period amount for the clients matching the
+         *     same filters as the list — so the figure tracks the filtered set. Admin only
+         *     (OrgAdmin dependency 403s staff).
          */
         get: operations["clients_subscription_total_api_clients_subscription_total_get"];
         put?: never;
@@ -664,6 +665,51 @@ export interface paths {
         patch: operations["update_subscription_api_subscriptions__subscription_id__patch"];
         trace?: never;
     };
+    "/api/subscriptions/{subscription_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Subscription
+         * @description Put a subscription on hold until resumed (§3.7). No bills are generated while
+         *     paused, and a still-due bill for a period starting on or after the pause date is
+         *     voided, since it bills time the client is away. The current period isn't extended,
+         *     and the client keeps their batch seat.
+         */
+        post: operations["pause_subscription_api_subscriptions__subscription_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/subscriptions/{subscription_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Subscription
+         * @description Take a subscription off hold (§3.7). Billing restarts from the resume date — the
+         *     next bill's period starts that day — unless the client resumes inside a period
+         *     already billed, in which case billing simply carries on from the next period.
+         */
+        post: operations["resume_subscription_api_subscriptions__subscription_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/invoices": {
         parameters: {
             query?: never;
@@ -705,7 +751,8 @@ export interface paths {
          * Edit Adhoc Invoice
          * @description Edit a one-off invoice's line, amount, recipient or date (§3.8). Only ad-hoc
          *     invoices are editable — a subscription invoice's amount comes from the billing
-         *     engine — and only while still due, so a settled or voided bill isn't rewritten.
+         *     engine. Staff may edit one while due; an admin may also correct a paid one (the
+         *     payment record is kept as entered). A voided bill is never rewritten.
          */
         put: operations["edit_adhoc_invoice_api_invoices__invoice_id__put"];
         post?: never;
@@ -737,6 +784,33 @@ export interface paths {
         put?: never;
         /** Generate Missing Invoices */
         post: operations["generate_missing_invoices_api_invoices_generate_missing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/invoices/{invoice_id}/payment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Correct Payment
+         * @description Correct a paid invoice's payment entry — amount received, date, mode — when the
+         *     operator keyed it wrong (§3.8). Admin only.
+         *
+         *     The old entry is reversed before the new one is applied: a difference it carried
+         *     comes back off the subscription's balance, then the corrected difference is settled
+         *     or carried afresh. If the old difference was already absorbed by a later invoice,
+         *     the reversal lands on the balance and the next invoice picks up the correction, so
+         *     the client's running total still comes out right.
+         */
+        put: operations["correct_payment_api_invoices__invoice_id__payment_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1296,6 +1370,11 @@ export interface components {
             /** Capacity Warning */
             capacity_warning?: string | null;
             /**
+             * Paused
+             * @default false
+             */
+            paused: boolean;
+            /**
              * Created At
              * Format: date-time
              */
@@ -1419,6 +1498,8 @@ export interface components {
             subscription_id?: string | null;
             /** Client Name */
             client_name?: string | null;
+            /** Client Name Hint */
+            client_name_hint?: string | null;
             /** Service Name */
             service_name?: string | null;
             /** Description */
@@ -1459,6 +1540,11 @@ export interface components {
              * @default false
              */
             difference_carried: boolean;
+            /**
+             * Carried In
+             * @default 0
+             */
+            carried_in: string;
             status: components["schemas"]["InvoiceStatus"];
             /**
              * Overdue
@@ -1470,6 +1556,20 @@ export interface components {
              * @default false
              */
             can_adjust_period: boolean;
+            /** Next Period Start */
+            next_period_start?: string | null;
+            /** Next Invoice Number */
+            next_invoice_number?: string | null;
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /**
+             * Can Edit Payment
+             * @default false
+             */
+            can_edit_payment: boolean;
             /**
              * Can Carry Forward
              * @default false
@@ -1516,6 +1616,8 @@ export interface components {
             subscription_id?: string | null;
             /** Client Name */
             client_name?: string | null;
+            /** Client Name Hint */
+            client_name_hint?: string | null;
             /** Service Name */
             service_name?: string | null;
             /** Description */
@@ -1556,6 +1658,11 @@ export interface components {
              * @default false
              */
             difference_carried: boolean;
+            /**
+             * Carried In
+             * @default 0
+             */
+            carried_in: string;
             status: components["schemas"]["InvoiceStatus"];
             /**
              * Overdue
@@ -1567,6 +1674,20 @@ export interface components {
              * @default false
              */
             can_adjust_period: boolean;
+            /** Next Period Start */
+            next_period_start?: string | null;
+            /** Next Invoice Number */
+            next_invoice_number?: string | null;
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /**
+             * Can Edit Payment
+             * @default false
+             */
+            can_edit_payment: boolean;
             /**
              * Can Carry Forward
              * @default false
@@ -1625,6 +1746,11 @@ export interface components {
              * @default false
              */
             carry_forward: boolean;
+            /**
+             * Allow Overlap
+             * @default false
+             */
+            allow_overlap: boolean;
         };
         /**
          * InvoiceStatus
@@ -1931,6 +2057,35 @@ export interface components {
             new_password: string;
         };
         /**
+         * PauseIn
+         * @description Put a subscription on hold from this day (default today) until resumed.
+         */
+        PauseIn: {
+            /** Paused On */
+            paused_on?: string | null;
+        };
+        /**
+         * PaymentCorrection
+         * @description A corrected payment entry for a paid invoice (§3.8). Every field is restated,
+         *     so the form sends what the admin sees; carry_forward decides the corrected
+         *     difference afresh — the original choice is reversed first.
+         */
+        PaymentCorrection: {
+            /** Paid Amount */
+            paid_amount: number | string;
+            /**
+             * Payment Date
+             * Format: date
+             */
+            payment_date: string;
+            payment_method: components["schemas"]["PaymentMethod"];
+            /**
+             * Carry Forward
+             * @default false
+             */
+            carry_forward: boolean;
+        };
+        /**
          * PaymentInfo
          * @description How a client can pay the invoice online (§3.9).
          */
@@ -2052,6 +2207,14 @@ export interface components {
         RefreshIn: {
             /** Refresh Token */
             refresh_token: string;
+        };
+        /**
+         * ResumeIn
+         * @description Take a subscription off hold; billing restarts from this day (default today).
+         */
+        ResumeIn: {
+            /** Resumed On */
+            resumed_on?: string | null;
         };
         /**
          * Role
@@ -2255,6 +2418,18 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Removed From Batches
+             * @default []
+             */
+            removed_from_batches: string[];
+            /** Paused On */
+            paused_on?: string | null;
+            /**
+             * Voided Invoices
+             * @default []
+             */
+            voided_invoices: string[];
         };
         /** SubscriptionPatch */
         SubscriptionPatch: {
@@ -2264,7 +2439,7 @@ export interface components {
          * SubscriptionStatus
          * @enum {string}
          */
-        SubscriptionStatus: "active" | "ended";
+        SubscriptionStatus: "active" | "paused" | "ended";
         /** SubscriptionTotalOut */
         SubscriptionTotalOut: {
             /** Total */
@@ -3148,7 +3323,13 @@ export interface operations {
     };
     clients_subscription_total_api_clients_subscription_total_get: {
         parameters: {
-            query?: never;
+            query?: {
+                q?: string | null;
+                lifecycle_stage?: components["schemas"]["LifecycleStage"] | null;
+                active_subscribers?: boolean;
+                batch_ids?: string[] | null;
+                service_ids?: string[] | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3162,6 +3343,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubscriptionTotalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4263,12 +4453,84 @@ export interface operations {
             };
         };
     };
+    pause_subscription_api_subscriptions__subscription_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_subscription_api_subscriptions__subscription_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_invoices_api_invoices_get: {
         parameters: {
             query?: {
                 status?: string | null;
                 client_id?: string | null;
                 q?: string | null;
+                sort?: "issued" | "paid" | "covers" | "number";
+                order?: "asc" | "desc";
                 cursor?: number;
                 limit?: number;
             };
@@ -4481,6 +4743,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GenerateMissingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    correct_payment_api_invoices__invoice_id__payment_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                invoice_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentCorrection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvoiceOut"];
                 };
             };
             /** @description Validation Error */

@@ -39,14 +39,20 @@ def test_month_end_anchor_still_does_not_drift():
     """The bug the anchoring was written for: Jan 31 must not decay to the 28th."""
     got = missing_periods(date(2026, 1, 31), BillingInterval.monthly, set(), date(2026, 5, 1))
     assert [s for _, s, _ in got] == [
-        date(2026, 1, 31), date(2026, 2, 28), date(2026, 3, 31), date(2026, 4, 30),
+        date(2026, 1, 31),
+        date(2026, 2, 28),
+        date(2026, 3, 31),
+        date(2026, 4, 30),
     ]
 
 
 def test_covered_ranges_suppress_swallowed_periods():
     """An extension reaching into March must not re-bill February or March."""
     got = missing_periods(
-        date(2026, 1, 1), BillingInterval.monthly, set(), date(2026, 4, 15),
+        date(2026, 1, 1),
+        BillingInterval.monthly,
+        set(),
+        date(2026, 4, 15),
         covered=[(date(2026, 1, 1), date(2026, 3, 31))],
     )
     assert [s for _, s, _ in got] == [date(2026, 4, 1)]
@@ -55,7 +61,10 @@ def test_covered_ranges_suppress_swallowed_periods():
 def test_a_hole_left_by_a_void_is_refilled():
     """A gap between live invoices must be re-billed, not hidden by a later one."""
     got = missing_periods(
-        date(2026, 1, 1), BillingInterval.monthly, {date(2026, 3, 1)}, date(2026, 3, 15),
+        date(2026, 1, 1),
+        BillingInterval.monthly,
+        {date(2026, 3, 1)},
+        date(2026, 3, 15),
         covered=[(date(2026, 1, 1), date(2026, 1, 31)), (date(2026, 3, 1), date(2026, 3, 31))],
     )
     assert [s for _, s, _ in got] == [date(2026, 2, 1)]
@@ -92,18 +101,22 @@ async def test_extending_shifts_every_later_period(client, headers_a):
     assert len(periods) == len(issued)
 
 
-async def test_only_the_latest_period_can_be_extended(client, headers_a):
+async def test_staff_can_only_extend_the_latest_period(client, headers_a, headers_a_staff):
+    """Staff may move only the newest period; correcting an earlier one is an admin's
+    call (see test_admin_invoice_edits.py)."""
     svc = await create_service(client, headers_a, sku="EXT-L", rate="3000")
     rec = await create_client_rec(client, headers_a)
     await _subscribe(client, headers_a, svc, rec, date(2026, 5, 1))
     await client.post("/api/invoices/generate-missing", json={}, headers=headers_a)
-    issued = await _invoices(client, headers_a)
+    issued = await _invoices(client, headers_a_staff)
     assert len(issued) > 1
+    assert issued[0]["can_adjust_period"] is False
+    assert issued[-1]["can_adjust_period"] is True
 
     res = await client.patch(
         f"/api/invoices/{issued[0]['id']}",
         json={"period_end": "2026-06-14"},
-        headers=headers_a,
+        headers=headers_a_staff,
     )
     assert res.status_code == 422
     assert "Only the latest invoice" in res.json()["detail"]
@@ -116,9 +129,10 @@ async def test_extension_does_not_change_the_amount(client, headers_a):
     await _subscribe(client, headers_a, svc, rec, date(2026, 6, 1))
     await client.post("/api/invoices/generate-missing", json={}, headers=headers_a)
     inv = (await _invoices(client, headers_a))[-1]
+    extended_to = str(date.fromisoformat(inv["period_start"]) + timedelta(days=45))
 
     res = await client.patch(
-        f"/api/invoices/{inv['id']}", json={"period_end": "2026-09-15"}, headers=headers_a
+        f"/api/invoices/{inv['id']}", json={"period_end": extended_to}, headers=headers_a
     )
     assert res.status_code == 200, res.text
     assert res.json()["amount"] == inv["amount"]
@@ -130,8 +144,9 @@ async def test_generation_is_still_idempotent_after_an_extension(client, headers
     await _subscribe(client, headers_a, svc, rec, date(2026, 5, 1))
     await client.post("/api/invoices/generate-missing", json={}, headers=headers_a)
     inv = (await _invoices(client, headers_a))[-1]
+    extended_to = str(date.fromisoformat(inv["period_start"]) + timedelta(days=44))
     res = await client.patch(
-        f"/api/invoices/{inv['id']}", json={"period_end": "2026-09-14"}, headers=headers_a
+        f"/api/invoices/{inv['id']}", json={"period_end": extended_to}, headers=headers_a
     )
     assert res.status_code == 200, res.text
     await client.post("/api/invoices/generate-missing", json={}, headers=headers_a)
@@ -151,15 +166,16 @@ async def test_paid_invoice_can_be_extended(client, headers_a):
     await client.post("/api/invoices/generate-missing", json={}, headers=headers_a)
     inv = (await _invoices(client, headers_a))[-1]
     await client.patch(f"/api/invoices/{inv['id']}", json={"status": "paid"}, headers=headers_a)
+    extended_to = str(date.fromisoformat(inv["period_start"]) + timedelta(days=45))
 
     res = await client.patch(
-        f"/api/invoices/{inv['id']}", json={"period_end": "2026-09-15"}, headers=headers_a
+        f"/api/invoices/{inv['id']}", json={"period_end": extended_to}, headers=headers_a
     )
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["period_end"] == "2026-09-15"
-    assert body["status"] == "paid"          # still paid
-    assert body["amount"] == inv["amount"]   # and still the same money
+    assert body["period_end"] == extended_to
+    assert body["status"] == "paid"  # still paid
+    assert body["amount"] == inv["amount"]  # and still the same money
     assert body["can_adjust_period"] is True
 
 
@@ -297,8 +313,9 @@ async def test_void_does_not_shadow_the_latest_for_extension(client, headers_a):
     prior = issued[-2]
     fresh = [i for i in await _invoices(client, headers_a) if i["id"] == prior["id"]][0]
     assert fresh["can_adjust_period"] is True
+    extended = date.fromisoformat(prior["period_end"]) + timedelta(days=10)
     res = await client.patch(
-        f"/api/invoices/{prior['id']}", json={"period_end": "2026-10-01"}, headers=headers_a
+        f"/api/invoices/{prior['id']}", json={"period_end": str(extended)}, headers=headers_a
     )
     assert res.status_code == 200, res.text
 
@@ -362,7 +379,10 @@ async def test_closing_early_is_still_idempotent(client, headers_a):
 async def test_invoice_document_carries_everything_a_pdf_needs(client, headers_a):
     svc = await create_service(client, headers_a, sku="DOC1", rate="3000")
     rec = await create_client_rec(
-        client, headers_a, name="Asha Rao", email="asha@example.com",
+        client,
+        headers_a,
+        name="Asha Rao",
+        email="asha@example.com",
         address="12 MG Road, Bengaluru",
     )
     await _subscribe(client, headers_a, svc, rec, date(2026, 6, 1))
@@ -384,7 +404,10 @@ async def test_invoice_document_carries_everything_a_pdf_needs(client, headers_a
 async def test_invoice_document_carries_the_service_description(client, headers_a):
     """The description line on the printed invoice comes from the service."""
     svc = await create_service(
-        client, headers_a, sku="DOC3", rate="3000",
+        client,
+        headers_a,
+        sku="DOC3",
+        rate="3000",
         description="Morning and evening Hatha classes at the studio.",
     )
     rec = await create_client_rec(client, headers_a)
@@ -416,8 +439,12 @@ async def test_invoice_document_is_org_scoped(client, headers_a, headers_b):
     await client.post("/api/invoices/generate-missing", json={}, headers=headers_a)
     inv = (await _invoices(client, headers_a))[0]
 
-    assert (await client.get(f"/api/invoices/{inv['id']}", headers=headers_b)).status_code == 404
-    assert (await client.get(f"/api/invoices/{inv['id']}", headers=headers_a)).status_code == 200
+    assert (
+        await client.get(f"/api/invoices/{inv['id']}", headers=headers_b)
+    ).status_code == 404
+    assert (
+        await client.get(f"/api/invoices/{inv['id']}", headers=headers_a)
+    ).status_code == 200
 
 
 # ---------------------------------------------------------------- deleting
@@ -494,5 +521,9 @@ async def test_delete_invoice_is_org_scoped(client, headers_a, headers_b):
     inv = await _one_invoice(client, headers_a)
     await client.patch(f"/api/invoices/{inv['id']}", json={"status": "void"}, headers=headers_a)
 
-    assert (await client.delete(f"/api/invoices/{inv['id']}", headers=headers_b)).status_code == 404
-    assert (await client.delete(f"/api/invoices/{inv['id']}", headers=headers_a)).status_code == 204
+    assert (
+        await client.delete(f"/api/invoices/{inv['id']}", headers=headers_b)
+    ).status_code == 404
+    assert (
+        await client.delete(f"/api/invoices/{inv['id']}", headers=headers_a)
+    ).status_code == 204

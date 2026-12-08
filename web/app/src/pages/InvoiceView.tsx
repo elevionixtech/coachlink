@@ -7,13 +7,12 @@ import type { InvoiceDocumentOut } from '../api/types'
 import { fullDate, rupees } from '../lib/format'
 import { Badge, Button, ErrorNote, Panel, Spinner } from '../components/ui'
 import { AdHocInvoiceModal } from './Invoices'
+import { AdjustPeriodModal, PaymentModal } from './ClientDetail'
 
 function PaymentSection({ inv }: { inv: InvoiceDocumentOut }) {
   const p = inv.payment
   const hasBank = !!p.bank_account_number
   const hasUpi = !!p.upi_id
-  if (!hasBank && !hasUpi) return null
-
   // UPI deep link with the amount pre-filled — a client scans and confirms.
   const upiLink = hasUpi
     ? `upi://pay?pa=${encodeURIComponent(p.upi_id!)}&pn=${encodeURIComponent(inv.issued_by.name)}` +
@@ -28,6 +27,9 @@ function PaymentSection({ inv }: { inv: InvoiceDocumentOut }) {
       setQr('')
     }
   }, [upiLink, p.show_qr])
+
+  // Return only after the hooks above, so they run in the same order every render.
+  if (!hasBank && !hasUpi) return null
 
   return (
     <div className="print-keep mt-8 rounded-md border border-hairline p-4">
@@ -84,6 +86,7 @@ export default function InvoiceView() {
   const backTo = (location.state as { from?: string } | null)?.from || '/invoices'
   const [downloading, setDownloading] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [editingPayment, setEditingPayment] = useState(false)
   const queryClient = useQueryClient()
 
   const { data: inv, isLoading, error } = useQuery({
@@ -111,9 +114,23 @@ export default function InvoiceView() {
         ? 'Paid'
         : 'Void'
 
-  const hasDiscount = inv.subtotal != null && Number(inv.subtotal) > Number(inv.amount)
-  const discountAmt = hasDiscount ? Number(inv.subtotal) - Number(inv.amount) : 0
+  const onEdited = () => {
+    setEditing(false)
+    setEditingPayment(false)
+    queryClient.invalidateQueries({ queryKey: ['invoice', id] })
+    // The lists this invoice appears in (global ledger, the client's Invoices tab).
+    queryClient.invalidateQueries({ queryKey: ['invoices'] })
+    queryClient.invalidateQueries({ queryKey: ['client-invoices'] })
+  }
+
+  // `amount` folds in any balance brought forward from earlier payments; split it back
+  // out so the bill shows this period's charge, its discount, and the carry separately.
+  const carried = Number(inv.carried_in)
+  const charge = Number(inv.amount) - carried
+  const hasDiscount = inv.subtotal != null && Number(inv.subtotal) > charge
+  const discountAmt = hasDiscount ? Number(inv.subtotal) - charge : 0
   const discountPct = hasDiscount ? Math.round((discountAmt / Number(inv.subtotal)) * 100) : 0
+  const hasCarry = Math.abs(carried) >= 0.005
 
   return (
     <div>
@@ -122,10 +139,15 @@ export default function InvoiceView() {
           ← Back to invoices
         </Link>
         <div className="flex gap-2">
-          {/* One-off invoices are hand-entered, so they can be edited while still due.
-              Subscription invoices come from the billing engine and aren't. */}
-          {!inv.subscription_id && inv.status === 'due' && (
+          {/* One-off invoices edit their line, amount and date (while due; an admin also
+              once paid). A subscription invoice's amount comes from the billing engine,
+              so editing it means moving its period end. */}
+          {(inv.can_edit || inv.can_adjust_period) && (
             <Button onClick={() => setEditing(true)}>Edit</Button>
+          )}
+          {/* An admin can fix a payment the operator keyed wrong. */}
+          {inv.can_edit_payment && (
+            <Button onClick={() => setEditingPayment(true)}>Edit payment</Button>
           )}
           {/* A real generated PDF, not a print of the page. The renderer is lazy-loaded
               on click so it stays out of the main bundle. */}
@@ -147,15 +169,14 @@ export default function InvoiceView() {
         </div>
       </div>
 
-      {editing && (
-        <AdHocInvoiceModal
-          invoice={inv}
-          onClose={() => setEditing(false)}
-          onSaved={() => {
-            setEditing(false)
-            queryClient.invalidateQueries({ queryKey: ['invoice', id] })
-          }}
-        />
+      {editing && inv.can_edit && (
+        <AdHocInvoiceModal invoice={inv} onClose={() => setEditing(false)} onSaved={onEdited} />
+      )}
+      {editing && !inv.can_edit && inv.can_adjust_period && (
+        <AdjustPeriodModal invoice={inv} onClose={() => setEditing(false)} onSaved={onEdited} />
+      )}
+      {editingPayment && (
+        <PaymentModal invoice={inv} onClose={() => setEditingPayment(false)} onSaved={onEdited} />
       )}
 
       <Panel className="print-sheet mx-auto max-w-3xl p-8">
@@ -234,26 +255,40 @@ export default function InvoiceView() {
                 )}
               </td>
               <td className="py-4 text-right font-mono">
-                {rupees(hasDiscount ? inv.subtotal : inv.amount)}
+                {rupees(hasDiscount ? inv.subtotal : String(charge))}
               </td>
             </tr>
           </tbody>
         </table>
 
-        {hasDiscount && (
+        {(hasDiscount || hasCarry) && (
           <div className="print-keep mt-2 space-y-1">
             <div className="flex justify-between text-sm">
               <span className="text-muted">Subtotal</span>
-              <span className="font-mono">{rupees(inv.subtotal)}</span>
+              <span className="font-mono">{rupees(hasDiscount ? inv.subtotal : String(charge))}</span>
             </div>
-            <div className="flex justify-between text-sm text-muted">
-              <span>
-                {inv.pricing_option_name
-                  ? `${inv.pricing_option_name} (${discountPct}% off)`
-                  : `Discount (${discountPct}%)`}
-              </span>
-              <span className="font-mono">− {rupees(String(discountAmt))}</span>
-            </div>
+            {hasDiscount && (
+              <div className="flex justify-between text-sm text-muted">
+                <span>
+                  {inv.pricing_option_name
+                    ? `${inv.pricing_option_name} (${discountPct}% off)`
+                    : `Discount (${discountPct}%)`}
+                </span>
+                <span className="font-mono">− {rupees(String(discountAmt))}</span>
+              </div>
+            )}
+            {hasCarry && (
+              <div className="flex justify-between text-sm text-muted">
+                <span>
+                  {carried > 0
+                    ? 'Previous balance (underpaid earlier)'
+                    : 'Credit from earlier overpayment'}
+                </span>
+                <span className="font-mono">
+                  {carried > 0 ? '+' : '−'} {rupees(String(Math.abs(carried)))}
+                </span>
+              </div>
+            )}
           </div>
         )}
 

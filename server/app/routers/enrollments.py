@@ -11,6 +11,7 @@ from app.models import (
     Enrollment,
     Subscription,
     SubscriptionStatus,
+    batch_service,
 )
 from app.routers.common import (
     PAGE_LIMIT_DEFAULT,
@@ -35,6 +36,48 @@ def enrollment_out(e: Enrollment, capacity_warning: str | None = None) -> Enroll
         capacity_warning=capacity_warning,
         created_at=e.created_at,
     )
+
+
+async def paused_enrollments(session: SessionDep, enrollments: list[Enrollment]) -> set:
+    """Ids of enrollments whose client is on hold for that batch (§3.7): their
+    subscriptions for it are paused and none is active. For an open (serviceless)
+    batch, any subscription counts."""
+    if not enrollments:
+        return set()
+    client_ids = {e.client_id for e in enrollments}
+    batch_ids = {e.batch_id for e in enrollments}
+    subs = (
+        await session.execute(
+            sa.select(
+                Subscription.client_id, Subscription.service_id, Subscription.status
+            ).where(
+                Subscription.client_id.in_(client_ids),
+                Subscription.status != SubscriptionStatus.ended,
+            )
+        )
+    ).all()
+    links = (
+        await session.execute(
+            sa.select(batch_service.c.batch_id, batch_service.c.service_id).where(
+                batch_service.c.batch_id.in_(batch_ids)
+            )
+        )
+    ).all()
+    services: dict = {}
+    for batch_id, service_id in links:
+        services.setdefault(batch_id, set()).add(service_id)
+
+    paused = set()
+    for e in enrollments:
+        wanted = services.get(e.batch_id)
+        statuses = {
+            status
+            for client_id, service_id, status in subs
+            if client_id == e.client_id and (not wanted or service_id in wanted)
+        }
+        if SubscriptionStatus.paused in statuses and SubscriptionStatus.active not in statuses:
+            paused.add(e.id)
+    return paused
 
 
 @router.get("")

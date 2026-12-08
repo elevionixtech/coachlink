@@ -22,6 +22,7 @@ from app.routers.common import (
     next_cursor,
     not_archived,
 )
+from app.routers.enrollments import paused_enrollments
 from app.schemas import BatchIn, BatchOut, BatchPatch, ClientRef, EnrollmentOut, Page
 
 router = APIRouter(prefix="/batches", tags=["batches"])
@@ -171,6 +172,7 @@ async def batch_roster(
             .order_by(Enrollment.created_at.desc())
         )
     ).all()
+    paused = await paused_enrollments(session, list(enrollments))
     return [
         EnrollmentOut(
             id=e.id,
@@ -180,6 +182,7 @@ async def batch_roster(
             batch_name=batch.name,
             batch_code=batch.code,
             start_date=e.start_date,
+            paused=e.id in paused,
             created_at=e.created_at,
         )
         for e in enrollments

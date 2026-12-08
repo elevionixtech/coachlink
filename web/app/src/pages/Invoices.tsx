@@ -17,19 +17,29 @@ const FILTERS = [
   { value: 'void', label: 'Void' },
 ]
 
+type SortKey = 'issued' | 'paid' | 'covers' | 'number'
+const SORTS: { value: SortKey; label: string }[] = [
+  { value: 'issued', label: 'Issue date' },
+  { value: 'paid', label: 'Payment date' },
+  { value: 'covers', label: 'Period covered' },
+  { value: 'number', label: 'Bill number' },
+]
+
 export default function Invoices() {
   const [status, setStatus] = useState('')
   const [q, setQ] = useState('')
+  const [sort, setSort] = useState<SortKey>('issued')
+  const [order, setOrder] = useState<'asc' | 'desc'>('desc')
   const [message, setMessage] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const queryClient = useQueryClient()
 
   const { data, isLoading } = useQuery({
-    queryKey: ['invoices', status, q],
+    queryKey: ['invoices', status, q, sort, order],
     queryFn: async () =>
       (
         await api.get<InvoicePage>('/invoices', {
-          params: { status: status || undefined, q: q || undefined, limit: 100 },
+          params: { status: status || undefined, q: q || undefined, sort, order, limit: 100 },
         })
       ).data,
   })
@@ -81,10 +91,35 @@ export default function Invoices() {
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Search number or client"
+          placeholder="Search number, client or name hint"
           className="w-64 rounded-[4px] border border-gold-soft bg-white px-3 py-2 text-sm"
         />
+        <label className="ml-auto flex items-center gap-2 text-sm text-brown-mid">
+          Sort by
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value as SortKey)}
+            className="rounded-[4px] border border-gold-soft bg-white px-3 py-2 text-sm text-brown"
+          >
+            {SORTS.map((s) => (
+              <option key={s.value} value={s.value}>{s.label}</option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={() => setOrder(order === 'desc' ? 'asc' : 'desc')}
+          title="Reverse the order"
+          className="rounded-[4px] border border-gold-soft bg-white px-3 py-2 text-sm text-brown cursor-pointer hover:border-gold"
+        >
+          {sort === 'number'
+            ? order === 'desc' ? 'Highest first' : 'Lowest first'
+            : order === 'desc' ? 'Latest first' : 'Earliest first'}
+        </button>
       </div>
+      {sort === 'paid' && (
+        <p className="-mt-2 mb-3 text-xs text-brown-mid">Unpaid invoices are listed after the paid ones.</p>
+      )}
 
       {isLoading ? (
         <Spinner />

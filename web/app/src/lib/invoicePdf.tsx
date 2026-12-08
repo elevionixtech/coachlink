@@ -3,6 +3,7 @@
 // so the ~1 MB renderer stays out of the main bundle.
 import { Document, Image, Page, StyleSheet, Text, View, pdf } from '@react-pdf/renderer'
 import QRCode from 'qrcode'
+import { zipSync } from 'fflate'
 import type { InvoiceDocumentOut } from '../api/types'
 
 // The built-in PDF fonts (Helvetica) have no rupee glyph, so amounts read "Rs." with
@@ -62,9 +63,13 @@ function InvoiceDoc({ inv, qr }: { inv: InvoiceDocumentOut; qr: string | null })
   const p = inv.payment
   const line = inv.service_name || inv.description || 'Invoice'
   const paidLess = inv.paid_amount != null && Number(inv.paid_amount) !== Number(inv.amount)
-  const hasDiscount = inv.subtotal != null && Number(inv.subtotal) > Number(inv.amount)
-  const discountAmt = hasDiscount ? Number(inv.subtotal) - Number(inv.amount) : 0
+  // Split the balance brought forward out of `amount` — same breakdown as InvoiceView.
+  const carried = Number(inv.carried_in)
+  const charge = Number(inv.amount) - carried
+  const hasDiscount = inv.subtotal != null && Number(inv.subtotal) > charge
+  const discountAmt = hasDiscount ? Number(inv.subtotal) - charge : 0
   const discountPct = hasDiscount ? Math.round((discountAmt / Number(inv.subtotal)) * 100) : 0
+  const hasCarry = Math.abs(carried) >= 0.005
   return (
     <Document title={`Invoice ${inv.number}`}>
       <Page size="A4" style={s.page}>
@@ -123,24 +128,36 @@ function InvoiceDoc({ inv, qr }: { inv: InvoiceDocumentOut; qr: string | null })
               <Text key={it} style={{ marginTop: 2 }}>{it}</Text>
             ))}
           </View>
-          <Text style={[s.thAmt, s.mono]}>{money(hasDiscount ? inv.subtotal : inv.amount)}</Text>
+          <Text style={[s.thAmt, s.mono]}>{money(hasDiscount ? inv.subtotal : charge)}</Text>
         </View>
 
-        {/* discount */}
-        {hasDiscount && (
+        {/* discount and balance brought forward */}
+        {(hasDiscount || hasCarry) && (
           <View style={{ marginTop: 2 }}>
             <View style={s.row}>
               <Text style={{ color: C.muted }}>Subtotal</Text>
-              <Text style={s.mono}>{money(inv.subtotal)}</Text>
+              <Text style={s.mono}>{money(hasDiscount ? inv.subtotal : charge)}</Text>
             </View>
-            <View style={[s.row, { marginTop: 2 }]}>
-              <Text style={{ color: C.muted }}>
-                {inv.pricing_option_name
-                  ? `${inv.pricing_option_name} (${discountPct}% off)`
-                  : `Discount (${discountPct}%)`}
-              </Text>
-              <Text style={[s.mono, { color: C.muted }]}>- {money(discountAmt)}</Text>
-            </View>
+            {hasDiscount && (
+              <View style={[s.row, { marginTop: 2 }]}>
+                <Text style={{ color: C.muted }}>
+                  {inv.pricing_option_name
+                    ? `${inv.pricing_option_name} (${discountPct}% off)`
+                    : `Discount (${discountPct}%)`}
+                </Text>
+                <Text style={[s.mono, { color: C.muted }]}>- {money(discountAmt)}</Text>
+              </View>
+            )}
+            {hasCarry && (
+              <View style={[s.row, { marginTop: 2 }]}>
+                <Text style={{ color: C.muted }}>
+                  {carried > 0 ? 'Previous balance (underpaid earlier)' : 'Credit from earlier overpayment'}
+                </Text>
+                <Text style={[s.mono, { color: C.muted }]}>
+                  {carried > 0 ? '+' : '-'} {money(Math.abs(carried))}
+                </Text>
+              </View>
+            )}
           </View>
         )}
 
@@ -213,7 +230,17 @@ function InvoiceDoc({ inv, qr }: { inv: InvoiceDocumentOut; qr: string | null })
   )
 }
 
-export async function downloadInvoicePdf(inv: InvoiceDocumentOut): Promise<void> {
+// The file name a downloaded invoice gets: number, recipient and payment state, so
+// paid and outstanding invoices are obvious in a folder.
+export function invoiceFileName(inv: InvoiceDocumentOut): string {
+  // Strip characters that aren't valid in filenames.
+  const who = (inv.bill_to.name || '').replace(/[/\\:*?"<>|]/g, '').trim()
+  const state = inv.status === 'paid' ? 'PAID' : inv.status === 'void' ? 'VOID' : 'DUE'
+  const stem = who ? `${inv.number} - ${who}` : inv.number
+  return `${stem} - ${state}.pdf`
+}
+
+export async function renderInvoicePdf(inv: InvoiceDocumentOut): Promise<Blob> {
   // The QR encodes a UPI payment with the amount pre-filled — same as on screen.
   let qr: string | null = null
   const p = inv.payment
@@ -223,19 +250,41 @@ export async function downloadInvoicePdf(inv: InvoiceDocumentOut): Promise<void>
       `&am=${inv.amount}&cu=${inv.currency}&tn=${encodeURIComponent('Invoice ' + inv.number)}`
     qr = await QRCode.toDataURL(link, { width: 240, margin: 1 }).catch(() => null)
   }
-  const blob = await pdf(<InvoiceDoc inv={inv} qr={qr} />).toBlob()
+  return pdf(<InvoiceDoc inv={inv} qr={qr} />).toBlob()
+}
+
+function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  // Include the recipient's name so the file is easy to identify; strip characters that
-  // aren't valid in filenames.
-  const who = (inv.bill_to.name || '').replace(/[/\\:*?"<>|]/g, '').trim()
-  // Tag the payment state so paid and outstanding invoices are obvious in a folder.
-  const state = inv.status === 'paid' ? 'PAID' : inv.status === 'void' ? 'VOID' : 'DUE'
-  const stem = who ? `${inv.number} - ${who}` : inv.number
-  a.download = `${stem} - ${state}.pdf`
+  a.download = filename
   document.body.appendChild(a)
   a.click()
   a.remove()
   URL.revokeObjectURL(url)
+}
+
+export async function downloadInvoicePdf(inv: InvoiceDocumentOut): Promise<void> {
+  saveBlob(await renderInvoicePdf(inv), invoiceFileName(inv))
+}
+
+// Several invoices as one ZIP of separate PDFs — one download prompt instead of many,
+// and each file can still be sent to its own client. `onProgress` reports PDFs built.
+export async function downloadInvoicesZip(
+  invoices: InvoiceDocumentOut[],
+  onProgress?: (done: number) => void,
+): Promise<void> {
+  const files: Record<string, Uint8Array> = {}
+  let done = 0
+  for (const inv of invoices) {
+    let name = invoiceFileName(inv)
+    // Two invoices can't share a name inside the archive.
+    for (let n = 2; name in files; n++) name = invoiceFileName(inv).replace(/\.pdf$/, ` (${n}).pdf`)
+    files[name] = new Uint8Array(await (await renderInvoicePdf(inv)).arrayBuffer())
+    onProgress?.(++done)
+  }
+  // PDFs are already compressed; storing them (level 0) is faster and no larger.
+  const zipped = zipSync(files, { level: 0 })
+  const stamp = new Date().toISOString().slice(0, 10)
+  saveBlob(new Blob([zipped as BlobPart], { type: 'application/zip' }), `Invoices ${stamp}.zip`)
 }

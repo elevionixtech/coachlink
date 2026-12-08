@@ -576,6 +576,9 @@ class EnrollmentOut(ORMModel):
     batch_code: str | None = None
     start_date: date
     capacity_warning: str | None = None
+    # The client's subscription(s) for this batch are paused: they keep the seat but
+    # aren't attending or being billed (§3.7).
+    paused: bool = False
     created_at: datetime
 
 
@@ -594,6 +597,18 @@ class SubscriptionPatch(BaseModel):
     status: SubscriptionStatus
 
 
+class PauseIn(BaseModel):
+    """Put a subscription on hold from this day (default today) until resumed."""
+
+    paused_on: date | None = None
+
+
+class ResumeIn(BaseModel):
+    """Take a subscription off hold; billing restarts from this day (default today)."""
+
+    resumed_on: date | None = None
+
+
 class SubscriptionOut(ORMModel):
     id: uuid.UUID
     client_id: uuid.UUID
@@ -610,6 +625,12 @@ class SubscriptionOut(ORMModel):
     carry_balance: Decimal = Decimal("0")
     status: SubscriptionStatus
     created_at: datetime
+    # Set when ending this subscription took the client out of batches that required
+    # it (§5.5), so the UI can say so.
+    removed_from_batches: list[str] = []
+    paused_on: date | None = None
+    # Due bills voided because they covered time after the pause began.
+    voided_invoices: list[str] = []
 
 
 class InvoiceOut(ORMModel):
@@ -618,6 +639,8 @@ class InvoiceOut(ORMModel):
     client_id: uuid.UUID | None = None
     subscription_id: uuid.UUID | None = None
     client_name: str | None = None
+    # The client's disambiguator ("Marathon runner"), shown under the name in lists.
+    client_name_hint: str | None = None
     service_name: str | None = None
     description: str | None = None
     period_label: str
@@ -631,10 +654,21 @@ class InvoiceOut(ORMModel):
     payment_date: date | None = None
     payment_method: PaymentMethod | None = None
     difference_carried: bool = False
+    # Earlier balance folded into `amount`: + shortfall added, − credit applied.
+    carried_in: Decimal = Decimal("0")
     status: InvoiceStatus
     overdue: bool = False
-    # True only for the newest live invoice of a subscription — the one PATCH will accept.
+    # The newest live invoice of a subscription, or — for an admin — any live
+    # subscription invoice (§3.8). Mirrors what PATCH will accept for this caller.
     can_adjust_period: bool = False
+    # The live invoice that follows this one in its subscription, so the UI can warn
+    # before an adjusted end runs into it.
+    next_period_start: date | None = None
+    next_invoice_number: str | None = None
+    # One-off invoice editable by this caller: due for anyone, paid for an admin.
+    can_edit: bool = False
+    # A paid invoice whose payment entry this caller (an admin) may correct.
+    can_edit_payment: bool = False
     # True while the subscription is active, so a payment difference has a next invoice
     # to carry to. When false, a mismatch must be settled.
     can_carry_forward: bool = False
@@ -697,6 +731,9 @@ class InvoicePatch(BaseModel):
     payment_date: date | None = None
     payment_method: PaymentMethod | None = None
     carry_forward: bool = False
+    # Admin acknowledgement that a corrected period_end runs into the next invoice.
+    # Without it the PATCH answers 409 describing the overlap.
+    allow_overlap: bool = False
 
     @field_validator("status")
     @classmethod
@@ -710,6 +747,17 @@ class InvoicePatch(BaseModel):
         if self.status is None and self.period_end is None:
             raise ValueError("Provide status or period_end")
         return self
+
+
+class PaymentCorrection(BaseModel):
+    """A corrected payment entry for a paid invoice (§3.8). Every field is restated,
+    so the form sends what the admin sees; carry_forward decides the corrected
+    difference afresh — the original choice is reversed first."""
+
+    paid_amount: Decimal = Field(ge=0)
+    payment_date: date
+    payment_method: PaymentMethod
+    carry_forward: bool = False
 
 
 class AdHocInvoiceIn(BaseModel):

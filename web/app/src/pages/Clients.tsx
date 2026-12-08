@@ -180,7 +180,7 @@ export default function Clients() {
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Search name, phone or email"
+          placeholder="Search name, hint, phone or email"
           className="w-72 rounded-[4px] border border-gold-soft bg-white px-3 py-2 text-sm"
         />
         <select

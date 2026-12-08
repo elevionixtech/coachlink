@@ -210,10 +210,42 @@ async def test_cannot_edit_a_subscription_invoice(client, headers_a):
     assert "subscription invoice" in res.json()["detail"]
 
 
-async def test_cannot_edit_a_paid_invoice(client, headers_a):
+async def test_admin_can_edit_a_paid_invoice(client, headers_a, headers_a_staff):
+    """Correcting a settled bill is an admin's call: staff are refused, an admin may,
+    and the payment record survives the edit."""
     rec = await create_client_rec(client, headers_a)
     inv = (await _adhoc(client, headers_a, rec["id"])).json()
     await client.patch(f"/api/invoices/{inv['id']}", json={"status": "paid"}, headers=headers_a)
+    body = {"client_id": rec["id"], "description": "Workshop (corrected)", "amount": "1500",
+            "issue_date": "2026-07-28"}
+
+    res = await client.put(f"/api/invoices/{inv['id']}", json=body, headers=headers_a_staff)
+    assert res.status_code == 403
+
+    res = await client.put(f"/api/invoices/{inv['id']}", json=body, headers=headers_a)
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["description"] == "Workshop (corrected)"
+    assert out["issue_date"] == "2026-07-28"
+    assert out["status"] == "paid"
+    assert out["payment_date"] is not None
+
+
+async def test_can_edit_flag_follows_role(client, headers_a, headers_a_staff):
+    rec = await create_client_rec(client, headers_a)
+    inv = (await _adhoc(client, headers_a, rec["id"])).json()
+    assert inv["can_edit"] is True
+    await client.patch(f"/api/invoices/{inv['id']}", json={"status": "paid"}, headers=headers_a)
+    as_admin = (await client.get(f"/api/invoices/{inv['id']}", headers=headers_a)).json()
+    as_staff = (await client.get(f"/api/invoices/{inv['id']}", headers=headers_a_staff)).json()
+    assert as_admin["can_edit"] is True
+    assert as_staff["can_edit"] is False
+
+
+async def test_cannot_edit_a_void_invoice(client, headers_a):
+    rec = await create_client_rec(client, headers_a)
+    inv = (await _adhoc(client, headers_a, rec["id"])).json()
+    await client.patch(f"/api/invoices/{inv['id']}", json={"status": "void"}, headers=headers_a)
     res = await client.put(
         f"/api/invoices/{inv['id']}",
         json={"client_id": rec["id"], "description": "x", "amount": "1",
@@ -232,3 +264,23 @@ async def test_edit_invoice_is_org_scoped(client, headers_a, headers_b):
         headers=headers_b,
     )
     assert res.status_code == 404
+
+
+async def test_invoice_list_carries_the_client_name_hint(client, headers_a):
+    rec = await create_client_rec(client, headers_a, name="Asha Rao", name_hint="Marathon runner")
+    await _adhoc(client, headers_a, rec["id"])
+    await _adhoc(client, headers_a, None, bill_to_name="Walk-in guest")
+    items = (await client.get("/api/invoices", headers=headers_a)).json()["items"]
+    hints = {i["client_name"]: i["client_name_hint"] for i in items}
+    assert hints == {"Asha Rao": "Marathon runner", "Walk-in guest": None}
+    tab = (await client.get(f"/api/clients/{rec['id']}/invoices", headers=headers_a)).json()
+    assert tab[0]["client_name_hint"] == "Marathon runner"
+
+
+async def test_invoice_search_matches_the_name_hint(client, headers_a):
+    runner = await create_client_rec(client, headers_a, name="Asha Rao", name_hint="Marathon runner")
+    other = await create_client_rec(client, headers_a, name="Asha Iyer", name_hint="Evening batch")
+    await _adhoc(client, headers_a, runner["id"])
+    await _adhoc(client, headers_a, other["id"])
+    res = await client.get("/api/invoices", params={"q": "marathon"}, headers=headers_a)
+    assert [i["client_name"] for i in res.json()["items"]] == ["Asha Rao"]

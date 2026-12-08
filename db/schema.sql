@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict NNYFIccN3kUfJqbRKQpOQRKaHwJjSsXdcOnPhGofxPYZVkf66JGQ0YekxsX5qw1
+\restrict 711NyB4QdjI8hWkhwGblpgId1gDoWsOwLf6tgNjuvOgCAK2jzQwTG3ACDKccuAc
 
 -- Dumped from database version 16.14 (Homebrew)
 -- Dumped by pg_dump version 16.14 (Homebrew)
@@ -82,7 +82,18 @@ CREATE TABLE public.batch (
     updated_at timestamp with time zone NOT NULL,
     org_id uuid NOT NULL,
     archived_at timestamp with time zone,
+    days_of_week jsonb NOT NULL,
     CONSTRAINT batch_dates_ordered CHECK (((end_date IS NULL) OR (start_date IS NULL) OR (end_date >= start_date)))
+);
+
+
+--
+-- Name: batch_service; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.batch_service (
+    batch_id uuid NOT NULL,
+    service_id uuid NOT NULL
 );
 
 
@@ -105,7 +116,6 @@ CREATE TABLE public.client (
     address text,
     work text,
     description text,
-    account_type character varying(30) NOT NULL,
     company_name text,
     gstin text,
     company_contact text,
@@ -114,7 +124,8 @@ CREATE TABLE public.client (
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
     org_id uuid NOT NULL,
-    archived_at timestamp with time zone
+    archived_at timestamp with time zone,
+    joining_date date
 );
 
 
@@ -176,15 +187,31 @@ CREATE TABLE public.instructor (
 
 CREATE TABLE public.invoice (
     number text NOT NULL,
-    client_id uuid NOT NULL,
-    subscription_id uuid NOT NULL,
+    client_id uuid,
+    subscription_id uuid,
     period_label text NOT NULL,
     issue_date date NOT NULL,
     amount numeric(12,2) NOT NULL,
     status character varying(30) NOT NULL,
     id uuid NOT NULL,
     created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    period_end_adjusted boolean NOT NULL,
+    paid_amount numeric(12,2),
+    difference_carried boolean NOT NULL,
+    description text,
+    org_id uuid NOT NULL,
+    bill_to_name text,
+    bill_to_email text,
+    bill_to_phone text,
+    bill_to_address text,
+    bill_to_gstin text,
+    subtotal numeric(12,2),
+    payment_date date,
+    payment_method character varying(30),
+    carried_in numeric(12,2) DEFAULT '0'::numeric NOT NULL
 );
 
 
@@ -226,6 +253,32 @@ CREATE TABLE public.organisation (
     next_invoice_seq integer NOT NULL,
     id uuid NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    address text,
+    billing_email text,
+    phone text,
+    gstin text,
+    upi_id text,
+    bank_account_name text,
+    bank_account_number text,
+    bank_ifsc text,
+    bank_name text,
+    show_payment_qr boolean NOT NULL
+);
+
+
+--
+-- Name: pricing_option; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.pricing_option (
+    name text NOT NULL,
+    description text,
+    sort_order integer NOT NULL,
+    org_id uuid NOT NULL,
+    archived_at timestamp with time zone,
+    id uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL
 );
 
@@ -244,7 +297,6 @@ CREATE TABLE public.service (
     billing_interval character varying(30) NOT NULL,
     rate numeric(12,2) NOT NULL,
     cancellation_policy character varying(30) NOT NULL,
-    pricing_options jsonb NOT NULL,
     id uuid NOT NULL,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
@@ -269,6 +321,21 @@ CREATE TABLE public.service_deliverable (
 
 
 --
+-- Name: service_pricing_option; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.service_pricing_option (
+    service_id uuid NOT NULL,
+    pricing_option_id uuid NOT NULL,
+    pricing_mode character varying(30) NOT NULL,
+    value numeric(12,2) NOT NULL,
+    id uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
+
+--
 -- Name: subscription; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -280,7 +347,11 @@ CREATE TABLE public.subscription (
     status character varying(30) NOT NULL,
     id uuid NOT NULL,
     created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    pricing_option_id uuid,
+    carry_balance numeric(12,2) NOT NULL,
+    paused_on date,
+    billing_restart date
 );
 
 
@@ -340,6 +411,14 @@ ALTER TABLE ONLY public.batch
 
 
 --
+-- Name: batch_service batch_service_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.batch_service
+    ADD CONSTRAINT batch_service_pkey PRIMARY KEY (batch_id, service_id);
+
+
+--
 -- Name: client client_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -377,14 +456,6 @@ ALTER TABLE ONLY public.enrollment
 
 ALTER TABLE ONLY public.instructor
     ADD CONSTRAINT instructor_pkey PRIMARY KEY (id);
-
-
---
--- Name: invoice invoice_one_per_period; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.invoice
-    ADD CONSTRAINT invoice_one_per_period UNIQUE (subscription_id, period_label);
 
 
 --
@@ -436,6 +507,22 @@ ALTER TABLE ONLY public.organisation
 
 
 --
+-- Name: pricing_option pricing_option_name_per_org; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pricing_option
+    ADD CONSTRAINT pricing_option_name_per_org UNIQUE (org_id, name);
+
+
+--
+-- Name: pricing_option pricing_option_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pricing_option
+    ADD CONSTRAINT pricing_option_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: service_deliverable service_deliverable_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -449,6 +536,22 @@ ALTER TABLE ONLY public.service_deliverable
 
 ALTER TABLE ONLY public.service
     ADD CONSTRAINT service_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: service_pricing_option service_pricing_option_once; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_pricing_option
+    ADD CONSTRAINT service_pricing_option_once UNIQUE (service_id, pricing_option_id);
+
+
+--
+-- Name: service_pricing_option service_pricing_option_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_pricing_option
+    ADD CONSTRAINT service_pricing_option_pkey PRIMARY KEY (id);
 
 
 --
@@ -480,6 +583,13 @@ ALTER TABLE ONLY public.subscription_plan
 --
 
 CREATE UNIQUE INDEX app_user_platform_username_key ON public.app_user USING btree (username) WHERE (org_id IS NULL);
+
+
+--
+-- Name: invoice_one_per_period; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX invoice_one_per_period ON public.invoice USING btree (subscription_id, period_start) WHERE ((status)::text <> 'void'::text);
 
 
 --
@@ -560,6 +670,13 @@ CREATE INDEX ix_invoice_number ON public.invoice USING btree (number);
 
 
 --
+-- Name: ix_invoice_org_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_invoice_org_id ON public.invoice USING btree (org_id);
+
+
+--
 -- Name: ix_invoice_subscription_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -571,6 +688,13 @@ CREATE INDEX ix_invoice_subscription_id ON public.invoice USING btree (subscript
 --
 
 CREATE INDEX ix_location_org_id ON public.location USING btree (org_id);
+
+
+--
+-- Name: ix_pricing_option_org_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_pricing_option_org_id ON public.pricing_option USING btree (org_id);
 
 
 --
@@ -588,10 +712,31 @@ CREATE INDEX ix_service_org_id ON public.service USING btree (org_id);
 
 
 --
+-- Name: ix_service_pricing_option_pricing_option_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_service_pricing_option_pricing_option_id ON public.service_pricing_option USING btree (pricing_option_id);
+
+
+--
+-- Name: ix_service_pricing_option_service_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_service_pricing_option_service_id ON public.service_pricing_option USING btree (service_id);
+
+
+--
 -- Name: ix_subscription_client_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX ix_subscription_client_id ON public.subscription USING btree (client_id);
+
+
+--
+-- Name: ix_subscription_pricing_option_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_subscription_pricing_option_id ON public.subscription USING btree (pricing_option_id);
 
 
 --
@@ -638,6 +783,22 @@ ALTER TABLE ONLY public.batch
 
 ALTER TABLE ONLY public.batch
     ADD CONSTRAINT batch_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organisation(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: batch_service batch_service_batch_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.batch_service
+    ADD CONSTRAINT batch_service_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.batch(id) ON DELETE CASCADE;
+
+
+--
+-- Name: batch_service batch_service_service_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.batch_service
+    ADD CONSTRAINT batch_service_service_id_fkey FOREIGN KEY (service_id) REFERENCES public.service(id) ON DELETE CASCADE;
 
 
 --
@@ -689,6 +850,22 @@ ALTER TABLE ONLY public.enrollment
 
 
 --
+-- Name: invoice fk_invoice_org; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.invoice
+    ADD CONSTRAINT fk_invoice_org FOREIGN KEY (org_id) REFERENCES public.organisation(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: subscription fk_subscription_pricing_option; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.subscription
+    ADD CONSTRAINT fk_subscription_pricing_option FOREIGN KEY (pricing_option_id) REFERENCES public.pricing_option(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: instructor instructor_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -729,6 +906,14 @@ ALTER TABLE ONLY public.organisation
 
 
 --
+-- Name: pricing_option pricing_option_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pricing_option
+    ADD CONSTRAINT pricing_option_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organisation(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: service_deliverable service_deliverable_service_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -742,6 +927,22 @@ ALTER TABLE ONLY public.service_deliverable
 
 ALTER TABLE ONLY public.service
     ADD CONSTRAINT service_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organisation(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: service_pricing_option service_pricing_option_pricing_option_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_pricing_option
+    ADD CONSTRAINT service_pricing_option_pricing_option_id_fkey FOREIGN KEY (pricing_option_id) REFERENCES public.pricing_option(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: service_pricing_option service_pricing_option_service_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_pricing_option
+    ADD CONSTRAINT service_pricing_option_service_id_fkey FOREIGN KEY (service_id) REFERENCES public.service(id) ON DELETE CASCADE;
 
 
 --
@@ -764,5 +965,5 @@ ALTER TABLE ONLY public.subscription
 -- PostgreSQL database dump complete
 --
 
-\unrestrict NNYFIccN3kUfJqbRKQpOQRKaHwJjSsXdcOnPhGofxPYZVkf66JGQ0YekxsX5qw1
+\unrestrict 711NyB4QdjI8hWkhwGblpgId1gDoWsOwLf6tgNjuvOgCAK2jzQwTG3ACDKccuAc
 

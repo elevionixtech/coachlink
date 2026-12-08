@@ -149,9 +149,25 @@ def billing_anchor(sub: Subscription, invoices: list[Invoice]) -> date:
     The subscription start, unless someone has extended an invoice — then the day after
     the latest such end date, so the shift carries forward instead of being reabsorbed.
     A voided extension is ignored along with the rest of the voided invoice.
+
+    An admin may later correct an adjusted invoice's end after more periods have been
+    issued from it (§3.8). That correction must not re-anchor the chain, so once
+    anything follows the adjusted invoice, the anchor is where the chain actually
+    continued: the first invoice after it. Voided ones count, since a voided period is
+    still a slot in the chain that generation has to re-issue.
     """
-    adjusted = [i.period_end for i in live_invoices(invoices) if i.period_end_adjusted]
-    return max(adjusted) + timedelta(days=1) if adjusted else sub.start_date
+    # After a pause, billing restarts at the resume date; nothing before it is walked,
+    # so the paused gap is never billed (§3.7). Adjustments before it no longer matter.
+    floor = sub.billing_restart or sub.start_date
+    invoices = [i for i in invoices if i.period_start >= floor]
+    live = live_invoices(invoices)
+    adjusted = [i for i in live if i.period_end_adjusted]
+    if not adjusted:
+        return floor
+    last = max(adjusted, key=lambda i: i.period_start)
+    if any(i.period_start > last.period_start for i in live):
+        return min(i.period_start for i in invoices if i.period_start > last.period_start)
+    return last.period_end + timedelta(days=1)
 
 
 def format_invoice_number(prefix: str, year: int, seq: int) -> str:
@@ -191,6 +207,7 @@ def _emit_periods(
                 period_end=end,
                 issue_date=start,
                 amount=amount,
+                carried_in=amount - base,
                 subtotal=sub.service.rate,
             )
         )
@@ -200,9 +217,7 @@ def _emit_periods(
 
 
 async def _sub_invoices(session: AsyncSession, sub_id: uuid.UUID) -> list[Invoice]:
-    rows = await session.scalars(
-        sa.select(Invoice).where(Invoice.subscription_id == sub_id)
-    )
+    rows = await session.scalars(sa.select(Invoice).where(Invoice.subscription_id == sub_id))
     return list(rows.all())
 
 
@@ -309,3 +324,43 @@ def is_overdue(invoice: Invoice, grace_days: int, today: date | None = None) -> 
         invoice.status == InvoiceStatus.due
         and invoice.issue_date + timedelta(days=grace_days) < today
     )
+
+
+def absorb_carry(sub: Subscription, after: Invoice, invoices: list[Invoice]) -> None:
+    """Fold the subscription's carried balance into its next bill still due after
+    `after` (§3.8): a shortfall raises it, a credit lowers it, never below zero, with
+    any leftover credit moving on to the due bill after that. With no due bill to
+    take it, the balance stays parked for the next bill generated."""
+    due_after = sorted(
+        (
+            i
+            for i in invoices
+            if i.status is InvoiceStatus.due and i.period_start > after.period_start
+        ),
+        key=lambda i: i.period_start,
+    )
+    for inv in due_after:
+        if sub.carry_balance == 0:
+            break
+        new_amount = inv.amount + sub.carry_balance
+        if new_amount < 0:
+            applied = -inv.amount  # credit wipes this bill; the rest rolls on
+        else:
+            applied = sub.carry_balance
+        inv.amount = (inv.amount + applied).quantize(Decimal("0.01"))
+        inv.carried_in += applied
+        sub.carry_balance -= applied
+
+
+async def subscription_invoices(session: AsyncSession, sub_id: uuid.UUID) -> list[Invoice]:
+    return await _sub_invoices(session, sub_id)
+
+
+def void_invoice(invoice: Invoice) -> None:
+    """Void a bill. It then bills nothing — including any balance it brought forward,
+    which goes back on the subscription for the next bill to pick up (§3.8)."""
+    if invoice.status is InvoiceStatus.void:
+        return
+    if invoice.carried_in and invoice.subscription is not None:
+        invoice.subscription.carry_balance += invoice.carried_in
+    invoice.status = InvoiceStatus.void

@@ -81,6 +81,8 @@ class LifecycleStage(enum.StrEnum):
 
 class SubscriptionStatus(enum.StrEnum):
     active = "active"
+    # Open-ended hold: no bills are generated until resumed (§3.7).
+    paused = "paused"
     ended = "ended"
 
 
@@ -486,6 +488,12 @@ class Subscription(TimestampMixin, Base):
         default=SubscriptionStatus.active,
         nullable=False,
     )
+    # Set while paused: the first day the client is on hold.
+    paused_on: Mapped[date | None] = mapped_column(sa.Date)
+    # Where billing restarts after a pause — the resume date, when that falls past every
+    # period already billed. Periods before it are never generated, so the paused gap
+    # stays unbilled across later runs (§3.7).
+    billing_restart: Mapped[date | None] = mapped_column(sa.Date)
 
     client: Mapped[Client] = relationship(lazy="joined")
     service: Mapped[Service] = relationship(lazy="joined")
@@ -559,8 +567,12 @@ class Invoice(TimestampMixin, Base):
     )
     # True only when a payment difference was carried onto the subscription's next
     # invoice (not settled). Lets the listing surface the still-consequential ones.
-    difference_carried: Mapped[bool] = mapped_column(
-        sa.Boolean, default=False, nullable=False
+    difference_carried: Mapped[bool] = mapped_column(sa.Boolean, default=False, nullable=False)
+    # Balance brought forward from earlier payments and folded into `amount`: positive
+    # = an earlier shortfall added, negative = an earlier overpayment credited (§3.8).
+    # Stored so the bill can show it as its own line instead of hiding it in the rate.
+    carried_in: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0", nullable=False
     )
     status: Mapped[InvoiceStatus] = mapped_column(
         str_enum(InvoiceStatus, "invoice_status"), default=InvoiceStatus.due, nullable=False
